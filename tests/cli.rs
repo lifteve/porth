@@ -223,7 +223,7 @@ fn list_and_run_use_the_saved_argument_array_without_a_shell() {
     assert!(listed.status.success());
     assert!(String::from_utf8_lossy(&listed.stdout).contains(&id));
 
-    let run = output(fixture.command().args(["run", &id]));
+    let run = output(fixture.command().args(["connect", &id]));
     assert!(run.status.success());
     assert_eq!(
         fs::read_to_string(&fixture.argv_log).expect("argv log"),
@@ -336,7 +336,7 @@ fn name_flag_warns_when_name_already_exists() {
     assert!(result.status.success());
     let stderr = String::from_utf8_lossy(&result.stderr);
     assert!(
-        stderr.contains("\"web\" is already saved") && stderr.contains("porth run web"),
+        stderr.contains("\"web\" is already saved") && stderr.contains("porth connect web"),
         "{stderr}"
     );
     assert!(
@@ -349,7 +349,7 @@ fn name_flag_warns_when_name_already_exists() {
 fn run_with_command_passes_noninteractive_options_and_command() {
     let fixture = Fixture::new();
     write_v3_record(&fixture, "7", "dev", &["u@dev.test", "-p", "22222"]);
-    let run = output(fixture.command().args(["run", "dev", "uname -a; df -h"]));
+    let run = output(fixture.command().args(["exec", "dev", "uname -a; df -h"]));
     assert!(run.status.success());
     assert_eq!(
         fs::read_to_string(&fixture.argv_log).expect("argv log"),
@@ -362,7 +362,7 @@ fn run_with_command_keeps_arguments_verbatim() {
     let fixture = Fixture::new();
     write_v3_record(&fixture, "7", "dev", &["dev.test"]);
     let run = output(fixture.command().args([
-        "run",
+        "exec",
         "dev",
         "--",
         "echo",
@@ -383,7 +383,7 @@ fn run_with_command_keeps_arguments_verbatim() {
 fn run_with_command_starting_with_dash_is_not_an_ssh_option() {
     let fixture = Fixture::new();
     write_v3_record(&fixture, "7", "dev", &["dev.test"]);
-    let run = output(fixture.command().args(["run", "dev", "--", "-v"]));
+    let run = output(fixture.command().args(["exec", "dev", "--", "-v"]));
     assert!(run.status.success());
     let log = fs::read_to_string(&fixture.argv_log).expect("argv log");
     assert!(log.ends_with("dev.test\n--\n-v\n"), "{log}");
@@ -398,7 +398,7 @@ fn run_with_command_returns_remote_exit_code() {
             fixture
                 .command()
                 .env("PORTH_TEST_EXIT", code)
-                .args(["run", "dev", "false"]),
+                .args(["exec", "dev", "false"]),
         );
         assert_eq!(run.status.code(), Some(code.parse().unwrap()), "{code}");
     }
@@ -417,7 +417,7 @@ fn run_with_command_passes_stdin_and_stdout_through() {
         .env("PORTH_TEST_STDIN", &stdin_log)
         .env("PORTH_TEST_STDOUT", "remote output")
         .env("PORTH_TEST_STDERR", "remote error")
-        .args(["run", "dev", "wc -l"])
+        .args(["exec", "dev", "wc -l"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -450,7 +450,7 @@ fn run_with_command_does_not_relay_or_save() {
                 "PORTH_TEST_STDERR",
                 "Authenticated to dev.test ([127.0.0.1]:22).",
             )
-            .args(["run", "dev", "true"]),
+            .args(["exec", "dev", "true"]),
     );
     assert!(run.status.success());
     assert_eq!(fixture.records().len(), 1, "run must not save");
@@ -462,7 +462,7 @@ fn run_with_command_does_not_relay_or_save() {
 fn run_tty_flag_uses_t_without_batchmode() {
     let fixture = Fixture::new();
     write_v3_record(&fixture, "7", "dev", &["dev.test"]);
-    let run = output(fixture.command().args(["run", "-t", "dev", "top"]));
+    let run = output(fixture.command().args(["exec", "-t", "dev", "top"]));
     assert!(run.status.success());
     assert_eq!(
         fs::read_to_string(&fixture.argv_log).expect("argv log"),
@@ -477,14 +477,18 @@ fn run_forward_agent_flag_adds_a_instead_of_disabling() {
     let run = output(
         fixture
             .command()
-            .args(["run", "--forward-agent", "dev", "ls"]),
+            .args(["exec", "--forward-agent", "dev", "ls"]),
     );
     assert!(run.status.success());
     let log = fs::read_to_string(&fixture.argv_log).expect("argv log");
     assert!(log.starts_with("-A\n-T\n"), "{log}");
     assert!(!log.contains("ForwardAgent=no"), "{log}");
 
-    let session = output(fixture.command().args(["run", "--forward-agent", "dev"]));
+    let session = output(
+        fixture
+            .command()
+            .args(["connect", "--forward-agent", "dev"]),
+    );
     assert!(session.status.success());
     assert_eq!(
         fs::read_to_string(&fixture.argv_log).expect("argv log"),
@@ -496,7 +500,7 @@ fn run_forward_agent_flag_adds_a_instead_of_disabling() {
 fn run_with_command_refuses_saved_command_without_leaking_settings() {
     let fixture = Fixture::new();
     write_v3_record(&fixture, "7", "dev", &["secret.test", "echo stored"]);
-    let run = output(fixture.command().args(["run", "dev", "ls"]));
+    let run = output(fixture.command().args(["exec", "dev", "ls"]));
     assert_eq!(run.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(
@@ -515,11 +519,11 @@ fn run_usage_errors() {
     let fixture = Fixture::new();
     write_v3_record(&fixture, "7", "dev", &["dev.test"]);
     for args in [
-        vec!["run"],
-        vec!["run", "-t"],
-        vec!["run", "-t", "dev"],
-        vec!["run", "dev", ""],
-        vec!["run", "dev", "", ""],
+        vec!["exec"],
+        vec!["exec", "-t"],
+        vec!["exec", "-t", "dev"],
+        vec!["exec", "dev", ""],
+        vec!["exec", "dev", "", ""],
     ] {
         let result = output(fixture.command().args(&args));
         assert_eq!(result.status.code(), Some(2), "{args:?}");
@@ -539,7 +543,8 @@ fn help_prints_usage_to_stdout_and_exits_zero() {
             "Usage:",
             "Commands:",
             "Examples:",
-            "  run ",
+            "  connect ",
+            "  exec ",
             "  list ",
             "  remove ",
         ] {
@@ -563,15 +568,15 @@ fn command_help_prints_the_command_page() {
         ),
         (vec!["list", "--help"], "porth list [--no-header]"),
         (vec!["names", "-h"], "porth names"),
-        (vec!["run", "-h"], "porth run [-t] [--forward-agent]"),
+        (vec!["exec", "-h"], "porth exec [-t] [--forward-agent]"),
         (
-            vec!["run", "-t", "--help"],
-            "porth run [-t] [--forward-agent]",
+            vec!["exec", "-t", "--help"],
+            "porth exec [-t] [--forward-agent]",
         ),
         (vec!["log", "-h"], "porth log init"),
         (vec!["log", "prune", "--help"], "porth log init"),
         (vec!["tui", "--help"], "porth tui"),
-        (vec!["help", "run"], "porth run [-t] [--forward-agent]"),
+        (vec!["help", "exec"], "porth exec [-t] [--forward-agent]"),
         (vec!["remove", "-h"], "porth remove <id|name>"),
         (vec!["help", "remove"], "porth remove dev"),
     ] {
@@ -588,7 +593,7 @@ fn help_flags_after_the_key_or_beside_ssh_arguments_are_passed_through() {
     let fixture = Fixture::new();
     write_v3_record(&fixture, "7", "dev", &["dev.test"]);
 
-    let run = output(fixture.command().args(["run", "dev", "--help"]));
+    let run = output(fixture.command().args(["exec", "dev", "--help"]));
     assert!(run.status.success());
     assert!(
         fs::read_to_string(&fixture.argv_log)
@@ -701,7 +706,7 @@ fn named_v2_records_run_and_list_like_v1() {
         "list must show the saved name first: {stdout}"
     );
 
-    let run = output(fixture.command().args(["run", "42"]));
+    let run = output(fixture.command().args(["connect", "42"]));
     assert!(run.status.success());
     assert_eq!(
         fs::read_to_string(&fixture.argv_log).expect("argv log"),
@@ -741,7 +746,7 @@ fn name_flag_saves_a_named_v3_record() {
     );
 
     let id = record_id(&records[0]);
-    let run = output(fixture.command().args(["run", &id]));
+    let run = output(fixture.command().args(["connect", &id]));
     assert!(run.status.success());
     assert_eq!(
         fs::read_to_string(&fixture.argv_log).expect("argv log"),
@@ -754,7 +759,7 @@ fn name_flag_rejects_non_ssh_and_malformed_forms() {
     let fixture = Fixture::new();
     for args in [
         vec!["--name=x", "list"],
-        vec!["--name=x", "run", "1"],
+        vec!["--name=x", "exec", "1"],
         vec!["--name=x", "tui"],
         vec!["--name", "ssh", "host"],
         vec!["--name=", "ssh", "host"],
@@ -790,7 +795,7 @@ fn run_prefers_a_matching_id_over_a_name() {
     write_v3_record(&fixture, "7", "web", &["by-id.test"]);
     write_v3_record(&fixture, "8", "7", &["by-name.test"]);
 
-    let run = output(fixture.command().args(["run", "7"]));
+    let run = output(fixture.command().args(["connect", "7"]));
     assert!(run.status.success());
     assert_eq!(
         fs::read_to_string(&fixture.argv_log).expect("argv log"),
@@ -804,7 +809,7 @@ fn run_resolves_a_unique_name() {
     let fixture = Fixture::new();
     write_v3_record(&fixture, "7", "web box", &["-p", "2222", "web.test"]);
 
-    let run = output(fixture.command().args(["run", "web box"]));
+    let run = output(fixture.command().args(["connect", "web box"]));
     assert!(run.status.success());
     assert_eq!(
         fs::read_to_string(&fixture.argv_log).expect("argv log"),
@@ -819,7 +824,7 @@ fn run_rejects_an_ambiguous_name_without_leaking_settings() {
     write_v3_record(&fixture, "7", "web", &["-i", "/keys/first", "first.test"]);
     write_v3_record(&fixture, "8", "web", &["-i", "/keys/second", "second.test"]);
 
-    let run = output(fixture.command().args(["run", "web"]));
+    let run = output(fixture.command().args(["connect", "web"]));
     assert_eq!(run.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(stderr.contains("7\tweb"), "stderr must list id 7: {stderr}");
@@ -840,7 +845,7 @@ fn run_fails_for_unknown_or_inexact_names_without_leaking_settings() {
     write_v3_record(&fixture, "7", "web", &["-i", "/keys/secret", "secret.test"]);
 
     for key in ["missing", "we", "WEB"] {
-        let run = output(fixture.command().args(["run", key]));
+        let run = output(fixture.command().args(["connect", key]));
         assert_eq!(run.status.code(), Some(2), "{key:?} must fail");
         let combined = format!(
             "{}{}",
@@ -987,7 +992,7 @@ fn history_files(fixture: &Fixture) -> Vec<PathBuf> {
 fn run_does_not_log_until_the_log_is_set_up() {
     let fixture = Fixture::new();
     write_v3_record(&fixture, "7", "dev", &["dev.test"]);
-    let run = output(fixture.command().args(["run", "dev", "uptime"]));
+    let run = output(fixture.command().args(["exec", "dev", "uptime"]));
     assert!(run.status.success());
     assert!(
         !fixture.root.join("state").exists(),
@@ -1022,19 +1027,19 @@ fn command_log_records_encrypted_and_reads_with_the_passphrase() {
         fixture
             .command()
             .env("PORTH_TEST_EXIT", "5")
-            .args(["run", "dev", "uname -a", "a b"]),
+            .args(["exec", "dev", "uname -a", "a b"]),
     );
     assert_eq!(first.status.code(), Some(5));
     let second =
         output(
             fixture
                 .command()
-                .args(["run", "db", "mysql --password=hunter2 -e 'select 1'"]),
+                .args(["exec", "db", "mysql --password=hunter2 -e 'select 1'"]),
         );
     assert!(second.status.success());
     // No command, no log entry.
     assert!(
-        output(fixture.command().args(["run", "dev"]))
+        output(fixture.command().args(["connect", "dev"]))
             .status
             .success()
     );
@@ -1103,7 +1108,7 @@ fn log_failures_never_change_the_run_status() {
         fixture
             .command()
             .env("PORTH_TEST_EXIT", "9")
-            .args(["run", "dev", "true"]),
+            .args(["exec", "dev", "true"]),
     );
     assert_eq!(run.status.code(), Some(9));
     assert!(String::from_utf8_lossy(&run.stderr).contains("the command was not logged"));
@@ -1381,7 +1386,7 @@ fn import_ssh_config_saves_only_selected_alias_and_reuses_it_through_ssh() {
         String::from_utf8(result.stdout).unwrap(),
         format!("Lab\t{id}\tlab-box\n")
     );
-    let result = output(f.command().args(["run", "Lab"]));
+    let result = output(f.command().args(["connect", "Lab"]));
     assert!(result.status.success(), "{result:?}");
     let argv = fs::read_to_string(&f.argv_log).unwrap();
     assert_eq!(argv, "-v\n-o\nForwardAgent=no\nlab-box\n");
@@ -1458,5 +1463,50 @@ fn import_group_help_and_invalid_source() {
     let result = output(f.command().args(["import", "unknown"]));
     assert_eq!(result.status.code(), Some(2));
     assert!(f.records().is_empty());
+    assert!(!f.argv_log.exists());
+}
+
+#[test]
+fn split_commands_enforce_their_argument_boundaries() {
+    let f = Fixture::new();
+    for args in [
+        vec!["connect"],
+        vec!["connect", "dev", "uptime"],
+        vec!["connect", "dev", "--help"],
+        vec!["connect", "dev", "--"],
+        vec!["exec", "dev"],
+        vec!["exec", "dev", "--"],
+        vec!["exec", "dev", ""],
+    ] {
+        let result = output(f.command().args(&args));
+        assert_eq!(result.status.code(), Some(2), "{args:?}: {result:?}");
+    }
+    for (args, usage) in [
+        (
+            vec!["connect", "--forward-agent", "--help"],
+            "porth connect [--forward-agent]",
+        ),
+        (vec!["exec", "-t", "--help"], "porth exec [-t]"),
+    ] {
+        let result = output(f.command().args(&args));
+        assert!(result.status.success(), "{args:?}: {result:?}");
+        assert!(String::from_utf8(result.stdout).unwrap().contains(usage));
+    }
+    assert!(!f.argv_log.exists());
+    assert!(f.records().is_empty());
+}
+
+#[test]
+fn removed_run_command_is_a_usage_error_without_starting_ssh() {
+    let f = Fixture::new();
+    for args in [
+        vec!["run", "dev"],
+        vec!["run", "dev", "uptime"],
+        vec!["run", "--help"],
+        vec!["help", "run"],
+    ] {
+        let result = output(f.command().args(&args));
+        assert_eq!(result.status.code(), Some(2), "{args:?}: {result:?}");
+    }
     assert!(!f.argv_log.exists());
 }

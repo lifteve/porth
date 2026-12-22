@@ -1647,7 +1647,7 @@ checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
 
 [[package]]
 name = "porth"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "age",
  "crossterm",

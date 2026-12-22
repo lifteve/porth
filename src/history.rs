@@ -1,4 +1,4 @@
-//! Opt-in, encrypted command log for `porth run <id|name> COMMAND...`.
+//! Opt-in, encrypted command log for `porth exec <id|name> COMMAND...`.
 //!
 //! Logging starts with `porth log init`, which creates an age X25519 key
 //! pair: the public key (the recipient) is stored as plain text and the
@@ -35,7 +35,7 @@ const IDENTITY_FILE: &str = "log-identity.age";
 const REDACTED: &[u8] = b"[REDACTED]";
 const DEFAULT_LIMIT: usize = 20;
 
-/// One logged `porth run` command.
+/// One logged `porth exec` command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Entry {
     /// Seconds since the Unix epoch, UTC.
@@ -183,7 +183,7 @@ fn now() -> Result<u64, String> {
         .map_err(|error| format!("system clock is before Unix epoch: {error}"))
 }
 
-/// Log one finished `porth run` command. Does nothing when logging has not
+/// Log one finished `porth exec` command. Does nothing when logging has not
 /// been set up (no recipient file). Never needs the passphrase.
 pub(crate) fn record_command(
     record: &Record,
@@ -275,7 +275,7 @@ fn init_cli(from_stdin: bool) -> Result<i32, String> {
     let directory = config_dir()?;
     init_in(&directory, passphrase)?;
     eprintln!(
-        "porth: command log enabled. `porth run <id|name> COMMAND...` now records commands, encrypted; read them with `porth log`. Losing the passphrase or {} makes the log unreadable.",
+        "porth: command log enabled. `porth exec <id|name> COMMAND...` now records commands, encrypted; read them with `porth log`. Losing the passphrase or {} makes the log unreadable.",
         directory.join(IDENTITY_FILE).display()
     );
     Ok(0)
@@ -439,7 +439,7 @@ fn list_cli(args: &[&str]) -> Result<i32, String> {
     Ok(0)
 }
 
-/// Filter like `porth run`: an exact id wins, otherwise an exact name.
+/// Filter like `porth exec`: an exact id wins, otherwise an exact name.
 fn select<'a>(entries: &'a [Entry], key: Option<&str>) -> Vec<&'a Entry> {
     let Some(key) = key else {
         return entries.iter().collect();

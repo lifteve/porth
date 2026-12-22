@@ -21,7 +21,7 @@ use std::os::unix::process::ExitStatusExt;
 
 const ACTIVE_ENV: &str = "PORTH_ACTIVE";
 const SSH_ENV: &str = "PORTH_SSH";
-/// Connect timeout used when `porth run` executes a remote command.
+/// Connect timeout used when `porth exec` executes a remote command.
 const COMMAND_CONNECT_TIMEOUT: &str = "ConnectTimeout=15";
 
 fn main() -> ExitCode {
@@ -103,13 +103,30 @@ fn run(mut args: Vec<OsString>) -> Result<i32, String> {
         }
         "list" => list_records(parse_list(&args[1..])?),
         "names" if args.len() == 1 => list_names(),
-        "run" => {
-            let request = parse_run(&args[1..])?;
-            let saved = resolve_run(&record::connection_dir()?, &request.key, "run")?;
-            if request.command.is_empty() {
-                let argv = session_argv(&saved.ssh_argv(), request.forward_agent);
-                return execute_ssh(&argv, false, None);
+        "connect" => {
+            let mut args = args[1..].iter().peekable();
+            let mut forward_agent = false;
+            while args.peek().is_some_and(|arg| *arg == "--forward-agent") {
+                args.next();
+                forward_agent = true;
             }
+            let key = args
+                .next()
+                .ok_or_else(usage)?
+                .to_str()
+                .ok_or("connection id or name must be valid UTF-8")?;
+            if args.next().is_some() {
+                return Err(usage());
+            }
+            let saved = resolve_run(&record::connection_dir()?, key, "connect")?;
+            execute_ssh(&session_argv(&saved.ssh_argv(), forward_agent), false, None)
+        }
+        "exec" => {
+            let request = parse_run(&args[1..])?;
+            if request.command.is_empty() {
+                return Err("exec requires a remote command".into());
+            }
+            let saved = resolve_run(&record::connection_dir()?, &request.key, "exec")?;
             let argv = command_argv(&saved, &request)?;
             let started = Instant::now();
             let code = execute_command(&argv)?;
@@ -128,14 +145,14 @@ fn run(mut args: Vec<OsString>) -> Result<i32, String> {
 }
 
 fn usage() -> String {
-    "usage: porth [--name=<name>] ssh [SSH_ARGS...] | porth import ssh-config [--config PATH] <alias> [--name NAME] | porth list [--no-header] | porth names | porth run [-t] [--forward-agent] <id|name> [--] [COMMAND...] | porth remove <id|name> | porth log [init | prune --before YYYY-MM | [--passphrase-stdin] [-n N] [<id|name>]] | porth [tui] | porth help [<command>]\nrun `porth --help` for details"
+    "usage: porth [--name=<name>] ssh [SSH_ARGS...] | porth import ssh-config [--config PATH] <alias> [--name NAME] | porth list [--no-header] | porth names | porth connect [--forward-agent] <id|name> | porth exec [-t] [--forward-agent] <id|name> [--] COMMAND... | porth remove <id|name> | porth log [init | prune --before YYYY-MM | [--passphrase-stdin] [-n N] [<id|name>]] | porth [tui] | porth help [<command>]\nrun `porth --help` for details"
         .into()
 }
 
 /// Whether `porth <command> ARGS...` asks for that command's help. `-h` and
 /// `--help` only count where they cannot belong to something else: for
 /// `ssh` they must be the sole argument (anything else goes to ssh), and
-/// for `run` they must come before the id or name (after it they are part
+/// for `exec` they must come before the id or name (after it they are part
 /// of the remote command).
 fn wants_command_help(command: &str, args: &[OsString]) -> bool {
     let is_help = |arg: &OsString| arg.to_str().is_some_and(help::is_help_flag);
@@ -143,7 +160,11 @@ fn wants_command_help(command: &str, args: &[OsString]) -> bool {
         "ssh" | "import" | "import ssh-config" | "list" | "names" | "tui" | "remove" => {
             args.len() == 1 && is_help(&args[0])
         }
-        "run" => args
+        "connect" => args
+            .iter()
+            .find(|arg| arg.as_os_str() != "--forward-agent")
+            .is_some_and(is_help),
+        "exec" => args
             .iter()
             .find(|arg| !matches!(arg.to_str(), Some("-t" | "--forward-agent")))
             .is_some_and(is_help),
@@ -161,7 +182,7 @@ fn parse_list(args: &[OsString]) -> Result<bool, String> {
     }
 }
 
-/// Parsed `porth run [-t] [--forward-agent] <id|name> [--] [COMMAND...]`.
+/// Parsed `porth exec [-t] [--forward-agent] <id|name> [--] COMMAND...`.
 /// porth options only appear before the key; every token after it belongs
 /// to the remote command, apart from one optional leading `--`.
 #[derive(Debug)]
@@ -220,8 +241,8 @@ fn agent_options(forward_agent: bool) -> Vec<OsString> {
     }
 }
 
-/// Argv for an interactive session over a saved connection (`porth run`
-/// without a command and the TUI). `-o` takes the first value seen, so the
+/// Argv for an interactive session over a saved connection (`porth connect`
+/// and the TUI). `-o` takes the first value seen, so the
 /// porth defaults go before the saved arguments.
 pub(crate) fn session_argv(saved: &[OsString], forward_agent: bool) -> Vec<OsString> {
     let mut argv = agent_options(forward_agent);
@@ -229,7 +250,7 @@ pub(crate) fn session_argv(saved: &[OsString], forward_agent: bool) -> Vec<OsStr
     argv
 }
 
-/// Argv for `porth run <key> COMMAND...`: non-interactive defaults (or `-t`),
+/// Argv for `porth exec <key> COMMAND...`: non-interactive defaults (or `-t`),
 /// the saved connection, then the command placed so ssh never reads it as
 /// options. Errors name the record but never its saved arguments.
 fn command_argv(saved: &record::Record, request: &RunRequest) -> Result<Vec<OsString>, String> {
@@ -253,7 +274,7 @@ fn command_argv(saved: &record::Record, request: &RunRequest) -> Result<Vec<OsSt
 }
 
 /// `--name` labels a new record; it never selects a saved one. Warn when the
-/// label is already taken, since the save would make `porth run <name>`
+/// label is already taken, since the save would make `porth connect <name>`
 /// ambiguous. Lookup failures are ignored: this is advice only.
 fn warn_existing_name(name: &str) {
     let Ok(directory) = record::connection_dir() else {
@@ -261,16 +282,16 @@ fn warn_existing_name(name: &str) {
     };
     if record::find_by_name(&directory, name).is_ok_and(|matches| !matches.is_empty()) {
         eprintln!(
-            "porth: warning: {name:?} is already saved; use `porth run {name}` to connect to it. Saving again adds another record with the same name."
+            "porth: warning: {name:?} is already saved; use `porth connect {name}` to connect to it. Saving again adds another record with the same name."
         );
     }
 }
 
-/// Argument resolution for `porth run` and `porth remove`: an exact record id
+/// Argument resolution for `porth exec` and `porth remove`: an exact record id
 /// wins. Otherwise the saved display name must match exactly one record. The
 /// key is not trimmed. Failures never print stored connection arguments — an
 /// ambiguous name lists only ids and names. `action` is the verb in that
-/// message (`run` or `remove`).
+/// message (`connect`, `exec`, or `remove`).
 fn resolve_run(directory: &Path, key: &str, action: &str) -> Result<record::Record, String> {
     let id_path = directory.join(format!("{key}.record"));
     if !key.is_empty() && key.bytes().all(|byte| byte.is_ascii_digit()) && id_path.is_file() {
@@ -295,7 +316,7 @@ fn resolve_run(directory: &Path, key: &str, action: &str) -> Result<record::Reco
 }
 
 /// `porth remove <id|name>`: delete that record file and nothing else.
-/// No prompt. Missing arguments are the same usage error as `porth run`.
+/// No prompt. Missing arguments are the same usage error as `porth exec`.
 fn remove_connection(args: &[OsString]) -> Result<i32, String> {
     let key = match args {
         [key] => key

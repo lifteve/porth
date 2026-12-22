@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-22
+
+### Added
+
+- Use `porth connect` for interactive SSH and `porth exec` for remote commands. Removes `porth run`.
+
 ## [0.7.0] - 2026-12-22
 
 ### Added

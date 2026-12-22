@@ -23,10 +23,8 @@ const COMMANDS: &[(&str, &str)] = &[
         "names",
         "Print saved ids and names as JSON lines (for scripts)",
     ),
-    (
-        "run",
-        "Connect to a saved connection, or run a command on it",
-    ),
+    ("connect", "Open a saved SSH connection"),
+    ("exec", "Execute a remote command on a saved connection"),
     ("remove", "Delete one saved connection's record"),
     ("log", "Read or manage the encrypted command log"),
     ("tui", "Open the interactive terminal UI"),
@@ -63,7 +61,7 @@ fn overview() -> String {
         text.push_str(&format!("  `{name}`{padding}{summary}\n"));
     }
     text.push_str(
-        "\nOptions:\n  `-h`, `--help`  Print help; after a command, print that command's help\n\nExamples:\n  `porth --name=dev ssh -p 2222 deploy@dev.example.com`\n  `porth list`\n  `porth run dev`\n  `porth remove dev`\n  `porth run dev 'uptime'`\n  `porth log dev -n 5`\n\nRun `porth help <command>` or `porth <command> --help` for details.\n",
+        "\nOptions:\n  `-h`, `--help`  Print help; after a command, print that command's help\n\nExamples:\n  `porth --name=dev ssh -p 2222 deploy@dev.example.com`\n  `porth list`\n  `porth connect dev`\n  `porth remove dev`\n  `porth exec dev 'uptime'`\n  `porth log dev -n 5`\n\nRun `porth help <command>` or `porth <command> --help` for details.\n",
     );
     text
 }
@@ -75,7 +73,8 @@ fn page(command: &str) -> Option<&'static str> {
         "import ssh-config" => IMPORT_SSH_CONFIG,
         "list" => LIST,
         "names" => NAMES,
-        "run" => RUN,
+        "connect" => CONNECT,
+        "exec" => EXEC,
         "remove" => REMOVE,
         "log" => LOG,
         "tui" => TUI,
@@ -155,26 +154,38 @@ Connection settings are never printed. Names are not unique, so callers tell
 records apart by id.
 ";
 
-const RUN: &str = "\
-Connect to a saved connection, or run a remote command on it.
+const CONNECT: &str = "\
+Open an interactive SSH session on a saved connection.
 
 Usage:
-  `porth run [-t] [--forward-agent] <id|name> [--] [COMMAND...]`
+  `porth connect [--forward-agent] <id|name>`
 
 Options:
-  `-t`               Allocate a terminal for COMMAND (keeps prompts enabled)
   `--forward-agent`  Forward the SSH agent for this invocation
-  `-h`, `--help`       Print this help (only before <id|name>)
+  `-h`, `--help`     Print this help (before <id|name>)
+
+An exact id wins; otherwise the name must match exactly one record.
+For remote commands, use `porth exec`.
+";
+
+const EXEC: &str = "\
+Execute a remote command on a saved connection.
+
+Usage:
+  `porth exec [-t] [--forward-agent] <id|name> [--] COMMAND...`
+
+Options:
+  `-t`               Allocate a terminal (keeps prompts enabled)
+  `--forward-agent`  Forward the SSH agent for this invocation
+  `-h`, `--help`       Print this help (before <id|name>)
 
 An exact id wins; otherwise the name must match exactly one record. Options go
-before <id|name>; everything after it is the remote command. Without `-t`, a
-command runs with `-T -o BatchMode=yes -o ConnectTimeout=15` so it fails fast.
+before <id|name>; everything after it is the remote command, except for one
+optional `--`. By default SSH runs in batch mode without a terminal.
 
 Examples:
-  `porth run dev`
-  `porth run dev 'cd /srv/app && git log -1 --oneline'`
-  `porth run -t dev top`
-  `porth run dev -- -weird-leading-dash`
+  `porth exec dev uptime`
+  `porth exec -t dev top`
 ";
 
 const REMOVE: &str = "\
@@ -195,7 +206,7 @@ Examples:
 ";
 
 const LOG: &str = "\
-Read or manage the encrypted log of commands run with `porth run <id|name> COMMAND...`.
+Read or manage the encrypted log of commands run with `porth exec <id|name> COMMAND...`.
 
 Usage:
   `porth log init [--passphrase-stdin]`
