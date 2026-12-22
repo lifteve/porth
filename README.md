@@ -1,6 +1,8 @@
 # porth
 
-![porth mark](assets/porth.svg)
+<img src="assets/porth.svg" width="96" height="96" alt="Porth logo">
+
+[![CI](https://github.com/lifteve/porth/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/lifteve/porth/actions/workflows/ci.yml) [![Release](https://github.com/lifteve/porth/actions/workflows/release.yaml/badge.svg)](https://github.com/lifteve/porth/actions/workflows/release.yaml)
 
 `porth` is a small Unix-oriented CLI that remembers SSH argument arrays after an authenticated connection and can execute them again without a shell.
 
@@ -197,6 +199,8 @@ To see how real OpenSSH resolves the options `porth` builds without connecting a
 [Bug reports](https://github.com/lifteve/porth/issues/new/choose) in English are welcome. External pull requests and feature requests are not accepted. You are free to fork and modify porth under its MIT license if you need an immediate fix. See [reporting guidelines](CONTRIBUTING.md).
 
 ## Release
+
+CI checks formatting, linting, and tests on branch pushes and pull requests. A push to `main` also checks the release-mode build; no artifacts are published by CI.
 
 Releases are built and published only when a `vX.Y.Z` Git tag is pushed.
 
