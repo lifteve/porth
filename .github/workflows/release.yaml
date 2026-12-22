@@ -1,0 +1,183 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      sha: ${{ steps.resolve.outputs.sha }}
+    steps:
+      - name: Resolve release tag and target commit
+        id: resolve
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+
+          if [[ ! "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "Unsupported tag '$tag' (want vMAJOR.MINOR.PATCH)." >&2
+            exit 1
+          fi
+
+          # Resolve the already pushed tag to its commit; never create or move it.
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null
+          sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)"
+          if [[ "$sha" != "$GITHUB_SHA" ]]; then
+            echo "Tag '$tag' no longer points at the triggering commit." >&2
+            exit 1
+          fi
+
+          set +e
+          release_check="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" 2>&1)"
+          release_status=$?
+          set -e
+          if [[ $release_status -eq 0 ]]; then
+            echo "GitHub Release $tag already exists; refusing to overwrite it." >&2
+            exit 1
+          fi
+          if [[ "$release_check" != *"HTTP 404"* ]]; then
+            echo "$release_check" >&2
+            exit 1
+          fi
+
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.resolve.outputs.sha }}
+          fetch-depth: 0
+
+      - name: Verify version and changelog match the tag
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)"
+          if [[ -z "$version" ]]; then
+            echo "Could not read package version from Cargo.toml." >&2
+            exit 1
+          fi
+          if [[ "v${version}" != "$TAG" ]]; then
+            echo "Cargo.toml version '$version' does not match tag '$TAG'." >&2
+            exit 1
+          fi
+          if ! grep -qE "^## \[${version}\]" CHANGELOG.md; then
+            echo "CHANGELOG.md has no '## [${version}]' section." >&2
+            exit 1
+          fi
+
+  build:
+    needs: tag
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-latest
+            target: x86_64-apple-darwin
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.tag.outputs.sha }}
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install aarch64 Linux linker
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu
+
+      - name: Test host build
+        run: cargo test --locked --all-features
+
+      - name: Build release binary
+        run: cargo build --locked --release --target ${{ matrix.target }}
+
+      - name: Package archive
+        env:
+          TAG: ${{ needs.tag.outputs.tag }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          staging="porth_${TAG}_${TARGET}"
+          mkdir -p "$staging" dist
+          cp "target/${TARGET}/release/porth" "$staging/porth"
+          cp README.md "$staging/README.md"
+          cp LICENSE "$staging/LICENSE"
+          tar -czf "dist/${staging}.tar.gz" "$staging"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs:
+      - tag
+      - build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+
+      - name: Generate checksums
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+            archive="porth_${TAG}_${target}.tar.gz"
+            tar -tzf "$archive" | grep -Fx "porth_${TAG}_${target}/LICENSE"
+          done
+          sha256sum -- *.tar.gz > checksums.txt
+        env:
+          TAG: ${{ needs.tag.outputs.tag }}
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # This job does not check out the repository, so gh cannot infer
+          # the repo from git; pass it explicitly.
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.tag.outputs.tag }}
+          SHA: ${{ needs.tag.outputs.sha }}
+        run: |
+          set -euo pipefail
+          # Refuse to publish if the tag is missing or moved during the build.
+          test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$SHA"
+          gh release create "$TAG" \
+            --verify-tag \
+            --title "$TAG" \
+            --generate-notes \
+            dist/*.tar.gz dist/checksums.txt

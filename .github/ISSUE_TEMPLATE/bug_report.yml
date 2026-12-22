@@ -1,0 +1,44 @@
+name: Bug report
+description: Report a reproducible problem with porth.
+title: "[Bug]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please report bugs in English. Do not include private keys, passwords,
+        access tokens, real hostnames, SSH configuration files, or private logs.
+        Replace sensitive information with synthetic examples.
+  - type: input
+    id: version
+    attributes:
+      label: Porth version
+      placeholder: v0.7.0
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: OS, architecture, and OpenSSH version
+      placeholder: macOS, arm64, OpenSSH X.Y
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Include a minimal sanitized example.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include sanitized error output if relevant.
+    validations:
+      required: true

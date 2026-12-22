@@ -1,0 +1,13 @@
+[package]
+name = "porth"
+version = "0.7.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Remember successful SSH connections and run them again"
+license = "MIT"
+
+[dependencies]
+age = { version = "0.12", default-features = false }
+crossterm = "0.29"
+ratatui = "0.30"
+
