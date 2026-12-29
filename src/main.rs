@@ -101,8 +101,7 @@ fn run(mut args: Vec<OsString>) -> Result<i32, String> {
                 sshconfig::import(&args[2..])
             }
         }
-        "list" => list_records(parse_list(&args[1..])?),
-        "names" if args.len() == 1 => list_names(),
+        "list" | "names" => list_connections(&args[1..], command == "names"),
         "connect" => {
             let mut args = args[1..].iter().peekable();
             let mut forward_agent = false;
@@ -145,7 +144,7 @@ fn run(mut args: Vec<OsString>) -> Result<i32, String> {
 }
 
 fn usage() -> String {
-    "usage: porth [--name=<name>] ssh [SSH_ARGS...] | porth import ssh-config [--config PATH] <alias> [--name NAME] | porth list [--no-header] | porth names | porth connect [--forward-agent] <id|name> | porth exec [-t] [--forward-agent] <id|name> [--] COMMAND... | porth remove <id|name> | porth log [init | prune --before YYYY-MM | [--passphrase-stdin] [-n N] [<id|name>]] | porth [tui] | porth help [<command>]\nrun `porth --help` for details"
+    "usage: porth [--name=<name>] ssh [SSH_ARGS...] | porth import ssh-config [--config PATH] <alias> [--name NAME] | porth list [--no-header] [--group GROUP] | porth names [--group GROUP] | porth connect [--forward-agent] <id|name> | porth exec [-t] [--forward-agent] <id|name> [--] COMMAND... | porth remove <id|name> | porth log [init | prune --before YYYY-MM | [--passphrase-stdin] [-n N] [<id|name>]] | porth [tui] | porth help [<command>]\nrun `porth --help` for details"
         .into()
 }
 
@@ -173,12 +172,35 @@ fn wants_command_help(command: &str, args: &[OsString]) -> bool {
     }
 }
 
-/// `porth list [--no-header]`: returns whether to print the header line.
-fn parse_list(args: &[OsString]) -> Result<bool, String> {
-    match args {
-        [] => Ok(true),
-        [flag] if flag == "--no-header" => Ok(false),
-        _ => Err(usage()),
+fn list_connections(args: &[OsString], names: bool) -> Result<i32, String> {
+    let mut header = !names;
+    let mut group = None;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.to_str().ok_or_else(usage)? {
+            "--no-header" if header => header = false,
+            "--group" if group.is_none() => {
+                group = Some(
+                    args.next()
+                        .and_then(|v| v.to_str())
+                        .filter(|v| !v.starts_with("--"))
+                        .ok_or_else(usage)?,
+                );
+            }
+            flag if group.is_none() && flag.starts_with("--group=") => {
+                group = flag.strip_prefix("--group=")
+            }
+            _ => return Err(usage()),
+        }
+    }
+    let mut records = record::list_records(&record::connection_dir()?)?;
+    if let Some(group) = group {
+        records.retain(|record| record.group == group);
+    }
+    if names {
+        list_names(&records)
+    } else {
+        list_records(header, &records)
     }
 }
 
@@ -533,8 +555,7 @@ pub(crate) fn args_contain_secret(args: &[OsString]) -> bool {
 /// Human-oriented listing: tab-separated NAME, ID, CONNECTION, with `-` for
 /// unnamed records so every row has the same columns. `porth names` is the
 /// machine-readable counterpart.
-fn list_records(header: bool) -> Result<i32, String> {
-    let records = record::list_records(&record::connection_dir()?)?;
+fn list_records(header: bool, records: &[record::Record]) -> Result<i32, String> {
     let stdout = io::stdout();
     let mut out = stdout.lock();
     let write_error = |error: io::Error| format!("failed to write list output: {error}");
@@ -551,10 +572,10 @@ fn list_records(header: bool) -> Result<i32, String> {
 /// Machine-readable name registry for AI callers: one JSON object per record
 /// with only `id` and `name` (`null` when unnamed). Connection settings such
 /// as host, user, port, identity, and argv are never emitted.
-fn list_names() -> Result<i32, String> {
+fn list_names(records: &[record::Record]) -> Result<i32, String> {
     let stdout = io::stdout();
     let mut out = stdout.lock();
-    for record in record::list_records(&record::connection_dir()?)? {
+    for record in records {
         let name = match &record.name {
             Some(name) => json_string(name),
             None => "null".to_owned(),

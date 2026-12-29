@@ -10,6 +10,8 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
+const GROUPED_FIELDS: &str = "porth-v4";
+const GROUPED_ARGS: &str = "porth-v5";
 const VERSION_ARGS: &str = "porth-v1";
 const VERSION_FIELDS: &str = "porth-v2";
 const VERSION_NAMED_ARGS: &str = "porth-v3";
@@ -96,6 +98,7 @@ pub(crate) struct ParsedArgs {
 pub(crate) struct Record {
     pub(crate) id: String,
     pub(crate) name: Option<String>,
+    pub(crate) group: String,
     pub(crate) connection: Connection,
 }
 
@@ -192,6 +195,20 @@ pub(crate) fn read_record(directory: &Path, id: &str) -> Result<Record, String> 
         hex_decode(&line)
     };
 
+    let group = if matches!(version.as_str(), GROUPED_FIELDS | GROUPED_ARGS) {
+        let raw = lines
+            .next()
+            .ok_or_else(|| format!("connection {id} is missing its group"))?;
+        let group = String::from_utf8(read_hex(Some(raw))?)
+            .map_err(|_| format!("connection {id} has a non UTF-8 group"))?;
+        if group.chars().any(char::is_control) {
+            return Err(format!("connection {id} has an invalid group"));
+        }
+        group
+    } else {
+        String::new()
+    };
+
     match version.as_str() {
         VERSION_ARGS => {
             let args = lines
@@ -203,11 +220,12 @@ pub(crate) fn read_record(directory: &Path, id: &str) -> Result<Record, String> 
                 .collect::<Result<Vec<OsString>, String>>()?;
             Ok(Record {
                 id: id.to_owned(),
+                group,
                 name: None,
                 connection: Connection::Args(args),
             })
         }
-        VERSION_FIELDS => {
+        VERSION_FIELDS | GROUPED_FIELDS => {
             let name = os_string(read_hex(lines.next())?)
                 .to_string_lossy()
                 .into_owned();
@@ -237,6 +255,7 @@ pub(crate) fn read_record(directory: &Path, id: &str) -> Result<Record, String> 
             };
             Ok(Record {
                 id: id.to_owned(),
+                group,
                 name: (!name.is_empty()).then_some(name),
                 connection: Connection::Fields(Fields {
                     host,
@@ -246,7 +265,7 @@ pub(crate) fn read_record(directory: &Path, id: &str) -> Result<Record, String> 
                 }),
             })
         }
-        VERSION_NAMED_ARGS => {
+        VERSION_NAMED_ARGS | GROUPED_ARGS => {
             let name_line = lines
                 .next()
                 .ok_or_else(|| format!("connection {id} is missing its name line"))?
@@ -265,6 +284,7 @@ pub(crate) fn read_record(directory: &Path, id: &str) -> Result<Record, String> 
             }
             Ok(Record {
                 id: id.to_owned(),
+                group,
                 name: (!name.is_empty()).then_some(name),
                 connection: Connection::Args(args),
             })
@@ -284,8 +304,8 @@ pub(crate) fn save_args_named(name: Option<&str>, args: &[OsString]) -> Result<S
 }
 
 /// Save structured fields (`porth-v2`). Used by the TUI add flow.
-pub(crate) fn save_fields(name: &str, fields: &Fields) -> Result<String, String> {
-    save_fields_in(&prepare_dir()?, name, fields)
+pub(crate) fn save_fields(name: &str, group: &str, fields: &Fields) -> Result<String, String> {
+    save_fields_in(&prepare_dir()?, name, group, fields)
 }
 
 pub(crate) fn save_args_in(directory: &Path, args: &[OsString]) -> Result<String, String> {
@@ -311,12 +331,28 @@ pub(crate) fn save_named_args_in(
 pub(crate) fn save_fields_in(
     directory: &Path,
     name: &str,
+    group: &str,
     fields: &Fields,
 ) -> Result<String, String> {
-    write_record(directory, VERSION_FIELDS, &fields_lines(name, fields))
+    let (version, lines) = fields_lines(name, group, fields);
+    write_record(directory, version, &lines)
 }
 
-fn fields_lines(name: &str, fields: &Fields) -> Vec<String> {
+// Grouped formats prepend one hex line so the group can never become an SSH argument.
+fn grouped(
+    group: &str,
+    mut lines: Vec<String>,
+    plain: &'static str,
+    with_group: &'static str,
+) -> (&'static str, Vec<String>) {
+    if group.is_empty() {
+        return (plain, lines);
+    }
+    lines.insert(0, hex_encode(group.as_bytes()));
+    (with_group, lines)
+}
+
+fn fields_lines(name: &str, group: &str, fields: &Fields) -> (&'static str, Vec<String>) {
     let port = fields.port.map(|port| port.to_string()).unwrap_or_default();
     let lines = [
         OsString::from(name),
@@ -325,7 +361,12 @@ fn fields_lines(name: &str, fields: &Fields) -> Vec<String> {
         OsString::from(port),
         fields.identity.clone().unwrap_or_default(),
     ];
-    encode_all(lines.into_iter())
+    grouped(
+        group,
+        encode_all(lines.into_iter()),
+        VERSION_FIELDS,
+        GROUPED_FIELDS,
+    )
 }
 
 /// Replace `<id>.record` in place, keeping the id. The on-disk record is
@@ -341,6 +382,7 @@ pub(crate) fn overwrite_record(
     id: &str,
     expected: &Record,
     name: Option<&str>,
+    group: &str,
     connection: &Connection,
 ) -> Result<Option<String>, String> {
     let current = read_record(directory, id)?;
@@ -359,9 +401,9 @@ pub(crate) fn overwrite_record(
             let mut lines = Vec::with_capacity(args.len() + 1);
             lines.push(hex_encode(name.as_bytes()));
             lines.extend(encode_all(args.iter().cloned()));
-            (VERSION_NAMED_ARGS, lines)
+            grouped(group, lines, VERSION_NAMED_ARGS, GROUPED_ARGS)
         }
-        Connection::Fields(fields) => (VERSION_FIELDS, fields_lines(name, fields)),
+        Connection::Fields(fields) => fields_lines(name, group, fields),
     };
 
     let nonce = SystemTime::now()
@@ -617,7 +659,7 @@ mod tests {
     #[test]
     fn v2_roundtrip_preserves_fields_and_name() {
         let dir = temp_dir();
-        let id = save_fields_in(&dir, "web", &fields()).expect("save");
+        let id = save_fields_in(&dir, "web", "", &fields()).expect("save");
         let record = read_record(&dir, &id).expect("read");
         assert_eq!(record.name.as_deref(), Some("web"));
         assert_eq!(
@@ -647,7 +689,7 @@ mod tests {
             port: None,
             identity: None,
         };
-        let id = save_fields_in(&dir, "", &minimal).expect("save");
+        let id = save_fields_in(&dir, "", "", &minimal).expect("save");
         let record = read_record(&dir, &id).expect("read");
         assert_eq!(record.name, None);
         assert_eq!(record.connection, Connection::Fields(minimal));
@@ -719,6 +761,7 @@ mod tests {
             &id,
             &original,
             Some("renamed"),
+            "",
             &Connection::Args(vec![
                 OsString::from("-p"),
                 OsString::from("2222"),
@@ -756,7 +799,7 @@ mod tests {
     #[test]
     fn overwrite_fields_keeps_v2_and_the_id() {
         let dir = temp_dir();
-        let id = save_fields_in(&dir, "web", &fields()).expect("save");
+        let id = save_fields_in(&dir, "web", "", &fields()).expect("save");
         let original = read_record(&dir, &id).expect("read");
         let mut updated = fields();
         updated.port = Some(22);
@@ -765,6 +808,7 @@ mod tests {
             &id,
             &original,
             None,
+            "",
             &Connection::Fields(updated.clone()),
         )
         .expect("overwrite");
@@ -791,6 +835,7 @@ mod tests {
             &id,
             &snapshot,
             None,
+            "",
             &Connection::Args(vec![OsString::from("edit")]),
         );
         assert!(result.is_err(), "changed records must not be overwritten");
@@ -821,6 +866,22 @@ mod tests {
         .expect("write fixture");
         assert!(read_record(&dir, "1").is_err());
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn group_round_trip_and_clear_preserves_ssh() {
+        let dir = temp_dir();
+        let id = save_fields_in(&dir, "web", "案件 A", &fields()).unwrap();
+        let original = read_record(&dir, &id).unwrap();
+        assert_eq!(original.group, "案件 A");
+        let args = Connection::Args(original.ssh_argv());
+        overwrite_record(&dir, &id, &original, Some("web"), "B", &args).unwrap();
+        let edited = read_record(&dir, &id).unwrap();
+        assert_eq!(edited.group, "B");
+        assert_eq!(edited.ssh_argv(), original.ssh_argv());
+        overwrite_record(&dir, &id, &edited, Some("web"), "", &args).unwrap();
+        assert_eq!(read_record(&dir, &id).unwrap().group, "");
+        fs::remove_dir_all(dir).ok();
     }
 
     #[test]
