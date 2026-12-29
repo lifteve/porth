@@ -166,7 +166,11 @@ impl Session {
 
         match probe::probe(&app.ssh, &probe::fields_region(&pending.fields)) {
             Ok(outcome) if outcome.authenticated => {
-                match record::save_fields(&pending.name, &pending.fields) {
+                match record::save_fields(
+                    &pending.name,
+                    pending.form.fields[5].trimmed(),
+                    &pending.fields,
+                ) {
                     Ok(id) => {
                         app.reload();
                         app.mode = Mode::List;
@@ -200,6 +204,7 @@ impl Session {
             id,
             original,
             name,
+            group,
             connection,
             plan,
             resume,
@@ -230,8 +235,14 @@ impl Session {
             }
         }
 
-        match record::overwrite_record(&app.directory, &id, &original, name.as_deref(), &connection)
-        {
+        match record::overwrite_record(
+            &app.directory,
+            &id,
+            &original,
+            name.as_deref(),
+            &group,
+            &connection,
+        ) {
             Ok(warning) => {
                 app.reload();
                 app.select_id(&id);
@@ -323,6 +334,7 @@ struct PendingSave {
     /// Snapshot taken when editing started, for compare-before-save.
     original: Record,
     name: Option<String>,
+    group: String,
     connection: Connection,
     plan: SavePlan,
     resume: Box<Mode>,
@@ -460,6 +472,7 @@ impl Form {
                 Field::text("User", false),
                 Field::text("Port", false),
                 Field::text("Identity file", false),
+                Field::text("Group", false),
             ],
             focus: 0,
             error: None,
@@ -475,6 +488,7 @@ impl Form {
         };
         let mut form = Self::add_form();
         form.title = "Edit connection (checked before saving)";
+        form.fields[5].set(record.group.clone());
         form.fields[0].set(record.name.clone().unwrap_or_default());
         form.fields[1].set(fields.host.clone());
         if let Some(user) = &fields.user {
@@ -873,6 +887,7 @@ enum EditorKey {
 #[derive(Clone, PartialEq, Eq)]
 enum EditTarget {
     Name,
+    Group,
     Arg(usize),
 }
 
@@ -891,11 +906,12 @@ struct LineEdit {
 #[derive(Clone, PartialEq, Eq)]
 struct ArgvEditor {
     /// Committed name text (the record's raw name until edited).
+    group: String,
     name_text: String,
     name_edited: bool,
     /// One entry per argument, as raw bytes.
     lines: Vec<Vec<u8>>,
-    /// `0` is the name row; `1..=lines.len()` are argument rows.
+    /// `0` is the name row; `1..=lines.len()` are argument rows, followed by group.
     selected: usize,
     edit: Option<LineEdit>,
     error: Option<String>,
@@ -908,6 +924,7 @@ impl ArgvEditor {
             _ => Vec::new(),
         };
         Self {
+            group: record.group.clone(),
             name_text: record.name.clone().unwrap_or_default(),
             name_edited: false,
             lines,
@@ -918,7 +935,9 @@ impl ArgvEditor {
     }
 
     fn arg_row(&self) -> Option<usize> {
-        (self.selected > 0).then(|| self.selected - 1)
+        (1..=self.lines.len())
+            .contains(&self.selected)
+            .then(|| self.selected - 1)
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> EditorKey {
@@ -934,14 +953,14 @@ impl ArgvEditor {
             KeyCode::Esc | KeyCode::Char('q') => return EditorKey::Cancel,
             KeyCode::Char('s') => return EditorKey::Submit,
             KeyCode::Down | KeyCode::Char('j') => {
-                self.selected = (self.selected + 1).min(self.lines.len());
+                self.selected = (self.selected + 1).min(self.lines.len() + 1);
             }
             KeyCode::Up | KeyCode::Char('k') => {
                 self.selected = self.selected.saturating_sub(1);
             }
             KeyCode::Enter | KeyCode::Char('i') => self.begin_edit(),
             KeyCode::Char('o') => {
-                let at = self.arg_row().map_or(0, |i| i + 1);
+                let at = self.selected.min(self.lines.len());
                 self.lines.insert(at, Vec::new());
                 self.selected = at + 1;
                 self.begin_edit();
@@ -975,6 +994,15 @@ impl ArgvEditor {
 
     fn begin_edit(&mut self) {
         let edit = match self.arg_row() {
+            None if self.selected > 0 => LineEdit {
+                target: EditTarget::Group,
+                field: {
+                    let mut field = Field::text("group", false);
+                    field.set(self.group.clone());
+                    field
+                },
+                escaped: false,
+            },
             None => LineEdit {
                 target: EditTarget::Name,
                 field: {
@@ -1038,7 +1066,7 @@ impl ArgvEditor {
         let Some(edit) = &mut self.edit else {
             return;
         };
-        if matches!(edit.target, EditTarget::Name) {
+        if matches!(edit.target, EditTarget::Name | EditTarget::Group) {
             return;
         }
         if !edit.escaped {
@@ -1065,6 +1093,7 @@ impl ArgvEditor {
             return;
         };
         match &edit.target {
+            EditTarget::Group => self.group = edit.field.trimmed().to_owned(),
             EditTarget::Name => {
                 if edit.field.edited {
                     self.name_text = edit.field.value.clone();
@@ -1167,6 +1196,7 @@ fn pending_from_editor(original: &Record, editor: &ArgvEditor) -> Result<Pending
         id: original.id.clone(),
         original: original.clone(),
         name,
+        group: editor.group.clone(),
         connection: Connection::Args(argv),
         plan,
         resume: Box::new(Mode::EditArgs {
@@ -1196,6 +1226,7 @@ fn pending_from_fields_form(original: &Record, form: &Form) -> Result<PendingSav
         id: original.id.clone(),
         original: original.clone(),
         name,
+        group: form.fields[5].trimmed().to_owned(),
         connection: Connection::Fields(fields.clone()),
         plan: if changed {
             SavePlan::Probe(probe::fields_region(&fields))
@@ -1301,9 +1332,15 @@ impl App {
             .iter()
             .enumerate()
             .filter(|(_, record)| {
-                format!("{}\t{}\t{}", record.id, record.label(), record.describe())
-                    .to_lowercase()
-                    .contains(&needle)
+                format!(
+                    "{}\t{}\t{}\t{}",
+                    record.id,
+                    record.label(),
+                    record.group,
+                    record.describe()
+                )
+                .to_lowercase()
+                .contains(&needle)
             })
             .map(|(index, _)| index)
             .collect()
@@ -1755,7 +1792,11 @@ fn draw_list(frame: &mut ratatui::Frame, area: Rect, app: &App) {
             let record = &app.records[index];
             ListItem::new(Line::from(vec![
                 Span::styled(record.label(), Style::default().fg(Color::Cyan)),
-                Span::raw("  "),
+                Span::raw(if record.group.is_empty() {
+                    "  ".to_owned()
+                } else {
+                    format!("  [{}]  ", record.group)
+                }),
                 Span::styled(record.describe(), Style::default().fg(Color::DarkGray)),
             ]))
         })
@@ -1962,7 +2003,7 @@ fn draw_editor(frame: &mut ratatui::Frame, area: Rect, editor: &ArgvEditor) {
         .height
         .saturating_sub(preview_height + error_height)
         .max(1) as usize;
-    let total = editor.lines.len() + 1;
+    let total = editor.lines.len() + 2;
     let visible = total.min(list_height);
     let start = if total <= visible {
         0
@@ -1982,6 +2023,7 @@ fn draw_editor(frame: &mut ratatui::Frame, area: Rect, editor: &ArgvEditor) {
         let marker = if selected { "> " } else { "  " };
         let editing = match &editor.edit {
             Some(edit) => match (&edit.target, index) {
+                (EditTarget::Group, n) if n == total - 1 => Some(edit),
                 (EditTarget::Name, 0) => Some(edit),
                 (EditTarget::Arg(i), n) if n == i + 1 => Some(edit),
                 _ => None,
@@ -1995,6 +2037,13 @@ fn draw_editor(frame: &mut ratatui::Frame, area: Rect, editor: &ArgvEditor) {
                 None => editor.name_text.clone(),
             };
             ("name".to_owned(), text)
+        } else if index == total - 1 {
+            let text = match editing {
+                Some(edit) => edit.field.value.clone(),
+                None if editor.group.is_empty() => "(none)".into(),
+                None => editor.group.clone(),
+            };
+            ("group".to_owned(), text)
         } else {
             let arg_index = index - 1;
             let text = match editing {
@@ -2086,6 +2135,7 @@ mod tests {
 
     fn record(name: Option<&str>, connection: Connection) -> Record {
         Record {
+            group: String::new(),
             id: "1".into(),
             name: name.map(str::to_owned),
             connection,
@@ -2168,6 +2218,7 @@ mod tests {
 
     fn named(id: &str, name: &str, args: &[&str]) -> Record {
         Record {
+            group: String::new(),
             id: id.into(),
             name: Some(name.into()),
             connection: Connection::Args(args.iter().map(OsString::from).collect()),
@@ -2829,6 +2880,7 @@ mod tests {
 
     fn args_record(name: Option<&str>, argv: &[&str]) -> Record {
         Record {
+            group: String::new(),
             id: "7".into(),
             name: name.map(str::to_owned),
             connection: Connection::Args(argv.iter().map(OsString::from).collect()),
@@ -2919,6 +2971,25 @@ mod tests {
         form.fields[0].insert('x');
         let pending = pending_from_fields_form(&original, &form).expect("pending");
         assert_eq!(pending.connection, Connection::Fields(raw));
+    }
+
+    #[test]
+    fn group_only_edits_skip_probe() {
+        let original = record(None, Connection::Fields(fields()));
+        let mut form = Form::edit_form(&original);
+        form.fields[5].set(" 案件 A ".into());
+        let pending = pending_from_fields_form(&original, &form).unwrap();
+        assert_eq!(pending.group, "案件 A");
+        assert!(matches!(pending.plan, SavePlan::Direct));
+        let original = args_record(None, &["u@h"]);
+        let mut editor = ArgvEditor::new(&original);
+        for c in "jjiweb".chars() {
+            editor.handle_key(key(KeyCode::Char(c)));
+        }
+        editor.handle_key(key(KeyCode::Enter));
+        let pending = pending_from_editor(&original, &editor).unwrap();
+        assert_eq!(pending.group, "web");
+        assert!(matches!(pending.plan, SavePlan::Direct));
     }
 
     #[test]

@@ -126,9 +126,10 @@ const LIST: &str = "\
 Show saved connections as tab-separated columns: NAME, ID, CONNECTION.
 
 Usage:
-  `porth list [--no-header]`
+  `porth list [--no-header] [--group GROUP]`
 
 Options:
+  `--group GROUP`  Match the exact group. Use `--group ''` for ungrouped records.
   `--no-header`  Omit the header line
   `-h`, `--help`   Print this help
 
@@ -144,9 +145,10 @@ const NAMES: &str = "\
 Print one JSON object per saved connection with only its id and name.
 
 Usage:
-  `porth names`
+  `porth names [--group GROUP]`
 
 Options:
+  `--group GROUP`  Match the exact group. Use `--group ''` for ungrouped records.
   `-h`, `--help`  Print this help
 
 Output looks like `{\"id\":\"3\",\"name\":\"dev\"}`; `name` is null for unnamed records.

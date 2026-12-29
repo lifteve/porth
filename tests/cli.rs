@@ -1510,3 +1510,46 @@ fn removed_run_command_is_a_usage_error_without_starting_ssh() {
     }
     assert!(!f.argv_log.exists());
 }
+
+#[test]
+fn group_filter_is_exact_and_empty_selects_legacy_records() {
+    let fixture = Fixture::new();
+    write_v3_record(&fixture, "11", "legacy", &["oldhost"]);
+    let dir = fixture.root.join("data/porth/connections");
+    fs::write(
+        dir.join("22.record"),
+        format!(
+            "porth-v5\n{}\n{}\n{}\n",
+            hex("案件 A"),
+            hex("web"),
+            hex("newhost")
+        ),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let result = output(fixture.command().args(args));
+        assert!(result.status.success());
+        String::from_utf8(result.stdout).unwrap()
+    };
+    assert_eq!(
+        run(&["names", "--group", "案件 A"]),
+        "{\"id\":\"22\",\"name\":\"web\"}\n"
+    );
+    assert_eq!(
+        run(&["names", "--group", ""]),
+        "{\"id\":\"11\",\"name\":\"legacy\"}\n"
+    );
+    assert_eq!(
+        run(&["list", "--group=案件 A", "--no-header"]),
+        "web\t22\tnewhost\n"
+    );
+    assert_eq!(run(&["list", "--no-header", "--group", "案件"]), "");
+    assert_eq!(run(&["names"]).lines().count(), 2);
+    for args in [
+        &["names", "--no-header"][..],
+        &["list", "--group"],
+        &["names", "--group=a", "--group=b"],
+    ] {
+        assert!(!output(fixture.command().args(args)).status.success());
+    }
+}
