@@ -210,6 +210,10 @@ pub(crate) fn record_command(
     append_entry(&history_dir()?, &recipient, &entry)
 }
 
+#[expect(
+    deprecated,
+    reason = "Existing porth logs use X25519 recipients for every append"
+)]
 fn read_recipient(path: &Path) -> Result<x25519::Recipient, String> {
     let text = fs::read_to_string(path)
         .map_err(|error| format!("failed to read {}: {error}", path.display()))?;
@@ -219,7 +223,7 @@ fn read_recipient(path: &Path) -> Result<x25519::Recipient, String> {
 
 fn append_entry(
     directory: &Path,
-    recipient: &x25519::Recipient,
+    recipient: &impl age::Recipient,
     entry: &Entry,
 ) -> Result<(), String> {
     let ciphertext = age::encrypt(recipient, &entry.encode())
@@ -293,6 +297,10 @@ fn init_in(directory: &Path, passphrase: SecretString) -> Result<(), String> {
         ));
     }
     create_private_dir(directory)?;
+    #[expect(
+        deprecated,
+        reason = "Keep new log keys readable by earlier porth versions until the key format is migrated"
+    )]
     let identity = x25519::Identity::generate();
     let sealed = age::encrypt(
         &scrypt::Recipient::new(passphrase),
