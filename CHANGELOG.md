@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-29
+
+### Added
+
+- Assign an optional group in the TUI and filter `porth list` and `porth names` with `--group GROUP`. Use `--group ''` for ungrouped connections.
+- Existing records remain readable. Grouped records require porth 0.9.0 or later.
+
+### Changed
+
+- Update age to 0.13.0 while retaining the existing X25519 command log format.
+
 ## [0.8.0] - 2026-12-22
 
 ### Added

@@ -1,6 +1,6 @@
 [package]
 name = "porth"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Remember successful SSH connections and run them again"
@@ -10,4 +10,3 @@ license = "MIT"
 age = { version = "0.13", default-features = false, features = ["legacy"] }
 crossterm = "0.29"
 ratatui = "0.30"
-

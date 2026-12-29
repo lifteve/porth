@@ -38,8 +38,8 @@ The repository pins the stable channel in `rust-toolchain.toml`. The crate uses 
 porth
 porth [--name=<name>] ssh [SSH_ARGS...]
 porth import ssh-config [--config PATH] <alias> [--name NAME]
-porth list [--no-header]
-porth names
+porth list [--no-header] [--group GROUP]
+porth names [--group GROUP]
 porth connect [--forward-agent] <id|name>
 porth exec [-t] [--forward-agent] <id|name> [--] COMMAND...
 porth remove <id|name>
@@ -59,6 +59,20 @@ porth help [<command>]
 `porth --name=<name> ssh ...` records the connection with a display name once it authenticates. The name labels the new record; it does not select a saved connection — use `porth connect <name>` for that. The name is a non-unique label: saving never overwrites an existing record, even for the same name, so every run appends a new entry (in the `porth-v3` record format). When the name is already taken, `porth` warns before starting ssh, because another record with the same name makes `porth connect <name>` ambiguous. Renaming happens in the TUI instead.
 
 Only the connection is saved, never a remote command. For `porth ssh host -p 2222 'uname -a'` the record holds `host -p 2222`; options keep their order and their side of the destination, and a `--` that only separated the command is dropped. When `porth` cannot analyze the arguments (for example an option it does not know), it cannot tell the connection from the command, so it skips the save with a warning; the ssh exit status is unaffected.
+
+### Connection groups
+
+In the TUI, add a connection or press `e` to edit one. Enter a project name in the last field (`Group`), or leave it blank to remove the group. In the argument editor, press `i` on the group row, then `Enter` and `s`. Group-only edits need no SSH check. The list shows groups in brackets and `/` searches them.
+
+Both commands match the entire group, case-sensitively. Omit the filter for all records. Output columns and JSON keys stay the same.
+
+```sh
+porth list --group 'Project A'
+porth names --group 'Project A'
+porth list --group ''  # ungrouped connections, including older records
+```
+
+### Saved connections
 
 After a successful authentication, `porth list` shows the record. It prints a header line and then one tab-separated row per record: the name (`-` when unnamed), the generated connection ID, and the saved arguments. `--no-header` omits the header line. `porth list` is meant for reading; scripts should use `porth names`, described below. `porth connect` loads those arguments and invokes SSH directly, without a shell. The argument may be a connection ID or a saved display name: an exact ID match always wins, and a name must match exactly one record — comparison is exact, with no case folding or substring matching. An unknown name exits non-zero; an ambiguous name exits non-zero and lists only the matching IDs and names, never the stored arguments.
 
@@ -157,7 +171,7 @@ Editing keeps the record's id and replaces its contents after the same connectio
 
 Both forms show a live preview of the command they would run at the bottom of the form. Missing required fields appear as `<placeholders>` and the preview is marked `(incomplete)`. The preview is rendered with shell-style quoting only so that spaces and special characters stay visible — execution always passes the argument array directly, never the preview string.
 
-The new-connection form accepts a name, host, user, port, and identity-file path; only the host is required. Before saving, `porth` probes the host non-interactively with `BatchMode=yes`, a short `ConnectTimeout`, `StrictHostKeyChecking=accept-new` (new host keys are accepted, changed keys are rejected), and no password prompts. The probe runs no remote command: it starts ssh with `SessionType=none` and `ControlMaster=ask` pointed at a per-probe socket, sets `SSH_ASKPASS_REQUIRE=never` so no mux request can open a session or forwarding, and treats the connection as authenticated only when the kernel-reported peer pid on that socket matches the ssh it spawned. Because peer-pid credentials are only available as `SO_PEERCRED` on Linux, saves that need the check — the add form and connection-changing edits — currently fail on other platforms. On failure the stderr tail is shown and nothing is written.
+The new-connection form accepts a name, host, user, port, identity-file path, and group; only the host is required. Before saving, `porth` probes the host non-interactively with `BatchMode=yes`, a short `ConnectTimeout`, `StrictHostKeyChecking=accept-new` (new host keys are accepted, changed keys are rejected), and no password prompts. The probe runs no remote command: it starts ssh with `SessionType=none` and `ControlMaster=ask` pointed at a per-probe socket, sets `SSH_ASKPASS_REQUIRE=never` so no mux request can open a session or forwarding, and treats the connection as authenticated only when the kernel-reported peer pid on that socket matches the ssh it spawned. Because peer-pid credentials are only available as `SO_PEERCRED` on Linux, saves that need the check — the add form and connection-changing edits — currently fail on other platforms. On failure the stderr tail is shown and nothing is written.
 
 The rsync form takes a local path, a remote path, a direction (push/pull), and the remote target (prefilled from the record). `rsync` runs as an argument array without a shell and currently always passes `-a`; other rsync flags are not yet supported. Port and identity settings are forwarded through `rsync -e` with every argument single-quoted.
 
@@ -177,7 +191,7 @@ OpenSSH may reuse an existing ControlMaster connection without printing `Authent
 
 Records are stored under `$XDG_DATA_HOME/porth/connections`, or `$HOME/.local/share/porth/connections` when `XDG_DATA_HOME` is unset. Each argument is encoded independently and reversibly; `run` reconstructs the original Unix byte strings. Directories use mode `0700` and record files use mode `0600` on Unix.
 
-Three record formats exist. `porth-v1` stores the raw ssh argument vector captured by `porth ssh`. `porth-v2` stores the structured name/host/user/port/identity fields entered in the TUI and derives the ssh arguments on use. `porth-v3` stores a name line plus the raw argument vector, written by `porth --name` and by edits of argv records (a `porth-v1` record becomes `porth-v3` when edited). `list`, `run`, and `tui` handle all three; older `porth` releases reject `porth-v3` entirely.
+`porth-v1` stores the raw ssh argument vector captured by `porth ssh`. `porth-v2` stores the structured name/host/user/port/identity fields entered in the TUI and derives the ssh arguments on use. `porth-v3` stores a name line plus the raw argument vector, written by `porth --name` and by edits of argv records (a `porth-v1` record becomes `porth-v3` when edited). Grouped records use `porth-v4` (structured) or `porth-v5` (arguments), with a hex-encoded group before the name. Upgrade all clients to 0.9.0 before sharing grouped records. Clearing the group restores the v2 or v3 format.
 
 History is skipped when `SSHPASS` is present or an argument contains an obvious `sshpass`/password marker. This is intentionally conservative but cannot detect every secret embedded in SSH configuration, environment variables, or arbitrary argument values. Remote commands are never saved, so a secret typed into a command does not end up in a record. Do not put secrets directly in SSH arguments.
 
